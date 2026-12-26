@@ -30,25 +30,36 @@ Vazifang:
 Javoblaring qisqa, lo'nda va "o'qdek" tegadigan (1-2 gap) bo'lsin.
 """
 
+# Asosiy va zaxira modellar ro'yxati (biri band bo'lsa, keyingisiga o'tadi)
+MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
+
 def generate_ai_reply(chat_id: int, prompt_instruction: str) -> str:
     history_text = "\n".join(chat_histories.get(chat_id, []))
     full_prompt = f"Guruhdagi oxirgi yozishmalar:\n{history_text}\n\nKo'rsatma: {prompt_instruction}"
     
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=full_prompt,
-        config=genai_types.GenerateContentConfig(
-            system_instruction=SYSTEM_PROMPT,
-            temperature=0.95,
-            safety_settings=[
-                SafetySetting(
-                    category=HarmCategory.HARM_CATEGORY_HARASSMENT,
-                    threshold=HarmBlockThreshold.BLOCK_NONE,
-                ),
-            ]
-        )
-    )
-    return response.text
+    for model_name in MODELS:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=full_prompt,
+                config=genai_types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    temperature=0.95,
+                    safety_settings=[
+                        SafetySetting(
+                            category=HarmCategory.HARM_CATEGORY_HARASSMENT,
+                            threshold=HarmBlockThreshold.BLOCK_NONE,
+                        ),
+                    ]
+                )
+            )
+            if response.text:
+                return response.text
+        except Exception as e:
+            print(f"{model_name} xatolik berdi: {e}")
+            continue
+            
+    return "Hozir miyam qizib ketdi, brat, bir-ikki daqiqadan keyin yozgin! 🤯"
 
 # 1. Shaxsiy chatda /start bosilganda o'zgacha kutib olish va guruhga qo'shishni talab qilish
 @dp.message(CommandStart(), F.chat.type == "private")
@@ -56,7 +67,6 @@ async def cmd_start_private(message: types.Message):
     bot_info = await bot.get_me()
     user_name = message.from_user.first_name
     
-    # Guruhga qo'shish tugmasi
     add_group_kb = InlineKeyboardMarkup(
         inline_keyboard=[
             [
@@ -136,3 +146,4 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
+
