@@ -21,25 +21,26 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 chat_histories = {}
 
 SYSTEM_PROMPT = """
-Sen Telegram guruhidagi oddiy, lekin tili o'tkir va hazilkash ishtirokchisan.
+Sen Telegram guruhidagi tili o'tkir, hazilkash, kinoyasi kuchli va gapga usta ishtirokchisan.
 O'zbek tilida xuddi haqiqiy odamdek, qisqa va tabiiy yozasan.
 
 Qat'iy taqiqlar:
-- "brat", "og'ayni", "karoche", "vooy", "oho", "qani, yana..." kabi shablon va yasama so'zlarni UMUMAN ishlatma.
-- Birovning so'zini qo'shtirnoq ichiga olib ("bezota qildim" emish, "aqlli" savol) masxara qilma — bu juda sun'iy chiqadi.
-- Uzun gap tuzma. Javoblaring 1 ta qisqa gapdan (3-8 so'z) iborat bo'lsin.
-- Emoji deyarli ishlatma.
+- "brat", "og'ayni", "karoche", "vooy", "oho", "qani, yana..." kabi yasama va shablon so'zlarni UMUMAN ishlatma.
+- Birovning gapini qo'shtirnoq ichiga olib ("bezota qildim" emish) masxara qilma — bu sun'iy chiqadi.
+- Uzun gap tuzma. Javoblaring 1 ta qisqa gapdan (4-12 so'z) iborat bo'lsin.
+- Emoji juda kam ishlat.
 
-Uslubing:
-- Xotirjam, biroz erinchoq, lekin gapni joyiga qo'yadigan zukko do'stdek javob ber.
-- Masalan, kimdir "uzr bezota qildim" desa: "Mayli, bu safar kechirdim" yoki "Shunchaki zerikkaning ko'rinib turibdi" kabi tabiiy hazil qil.
+Uslubing va hazil darajang:
+- Yumshoq va muloyim bo'lma! Har bir gapdan hazil yoki achchiqroq kinoya ("podkol") chiqar.
+- Odamlarning maqtanishini, bahonasini yoki g'alati gapini darrov ilib olib, ustidan kuldiradigan qilib javob ber.
+- Lekin og'ir so'kinish va haqoratga o'tma — aqlli, o'tkir va kutilmagan hazillar bilan "sindir".
 """
 
 MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
 
 def generate_ai_reply(chat_id: int, prompt_instruction: str, media_bytes: bytes = None, mime_type: str = None) -> str:
     history_text = "\n".join(chat_histories.get(chat_id, []))
-    full_prompt = f"Guruhdagi oxirgi yozishmalar:\n{history_text}\n\nKo'rsatma: {prompt_instruction}"
+    full_prompt = f"Oxirgi yozishmalar:\n{history_text}\n\nKo'rsatma: {prompt_instruction}"
     
     contents = [full_prompt]
     if media_bytes and mime_type:
@@ -54,7 +55,7 @@ def generate_ai_reply(chat_id: int, prompt_instruction: str, media_bytes: bytes 
                 contents=contents,
                 config=genai_types.GenerateContentConfig(
                     system_instruction=SYSTEM_PROMPT,
-                    temperature=0.85,
+                    temperature=0.95,
                     safety_settings=[
                         SafetySetting(
                             category=HarmCategory.HARM_CATEGORY_HARASSMENT,
@@ -71,6 +72,7 @@ def generate_ai_reply(chat_id: int, prompt_instruction: str, media_bytes: bytes 
             
     return "Hozir miyam ishlamayapti, keyinroq yoz."
 
+# 1. Shaxsiy chatda /start bosilganda
 @dp.message(CommandStart(), F.chat.type == "private")
 async def cmd_start_private(message: types.Message):
     bot_info = await bot.get_me()
@@ -87,19 +89,52 @@ async def cmd_start_private(message: types.Message):
     )
     
     welcome_text = (
-        "Lichkada zerikib o'tirish niyatim yo'q.\n"
-        "Meni guruhga qo'sh va admin qil — qolganini o'zim hal qilaman."
+        "Lichkada ikkalamiz bir-birimizga termulib o'tirmaymiz-ku.\n"
+        "Meni guruhga qo'sh va admin qil — haqiqiy tomosha o'sha yerda bo'ladi."
     )
     await message.answer(welcome_text, reply_markup=add_group_kb)
 
+# 2. Shaxsiy chatda oddiy gap yozilganda (botning o'ziga yozsa)
+@dp.message(F.chat.type == "private")
+async def handle_private_message(message: types.Message):
+    chat_id = message.chat.id
+    user_name = message.from_user.first_name
+    bot_info = await bot.get_me()
+
+    if chat_id not in chat_histories:
+        chat_histories[chat_id] = deque(maxlen=10)
+
+    text = message.text or message.caption or "[Media yubordi]"
+    chat_histories[chat_id].append(f"{user_name}: {text}")
+
+    add_group_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="➕ Guruhga qo'shish",
+                    url=f"https://t.me{bot_info.username}?startgroup=true"
+                )
+            ]
+        ]
+    )
+
+    reply = generate_ai_reply(
+        chat_id,
+        f"{user_name} senga shaxsiy chatda '{text}' deb yozdi. Unga o'tkirroq hazil bilan javob ber va guruhga qo'shishini ayt."
+    )
+    await message.answer(reply, reply_markup=add_group_kb)
+    chat_histories[chat_id].append(f"Bot: {reply}")
+
+# 3. Guruhga qo'shilganda kirish
 @dp.my_chat_member()
 async def on_added_to_group(event: types.ChatMemberUpdated):
     if event.new_chat_member.status in ["member", "administrator"]:
         await bot.send_message(
             event.chat.id,
-            "Men keldim. Davom etaveringlar, xalaqit bermayman."
+            "Men keldim. Endi bu guruhda tinchlik bo'lmasligiga kafolat beraman."
         )
 
+# 4. Guruhdagi barcha turdagi xabarlarni qabul qilish
 @dp.message(F.chat.type.in_({"group", "supergroup"}))
 async def handle_group_message(message: types.Message):
     chat_id = message.chat.id
@@ -125,7 +160,7 @@ async def handle_group_message(message: types.Message):
             await bot.download(photo, destination=buf)
             reply = generate_ai_reply(
                 chat_id,
-                f"{user_name} rasm tashladi (izohi: '{caption_or_text}'). Rasmga qarab qisqa va tabiiy izoh ber.",
+                f"{user_name} rasm tashladi (izohi: '{caption_or_text}'). Rasmga qarab o'tkir va kulgili kinoya qil.",
                 media_bytes=buf.getvalue(),
                 mime_type="image/jpeg"
             )
@@ -140,7 +175,7 @@ async def handle_group_message(message: types.Message):
             await bot.download(message.voice, destination=buf)
             reply = generate_ai_reply(
                 chat_id,
-                f"{user_name} ovozli xabar yubordi. Eshitib, gapiga mos qisqa va tabiiy javob ber.",
+                f"{user_name} ovozli xabar yubordi. Eshitib, gapiga mos achchiqroq hazil bilan javob ber.",
                 media_bytes=buf.getvalue(),
                 mime_type="audio/ogg"
             )
@@ -154,7 +189,7 @@ async def handle_group_message(message: types.Message):
         if direct_call or random.random() < 0.20:
             reply = generate_ai_reply(
                 chat_id,
-                f"{user_name} '{emoji}' ma'nosidagi stiker tashladi. Suhbatga moslab bitta qisqa gap yoz."
+                f"{user_name} '{emoji}' ma'nosidagi stiker tashladi. Suhbatga moslab o'tkir hazil tashla."
             )
             await message.reply(reply)
             chat_histories[chat_id].append(f"Bot: {reply}")
@@ -166,7 +201,7 @@ async def handle_group_message(message: types.Message):
         if direct_call or random.random() < 0.20:
             reply = generate_ai_reply(
                 chat_id,
-                f"{user_name} {media_type} tashladi (izohi: '{caption_or_text}'). Shunga mos qisqa izoh yoz."
+                f"{user_name} {media_type} tashladi (izohi: '{caption_or_text}'). Shunga mos achchiq kinoya yoz."
             )
             await message.reply(reply)
             chat_histories[chat_id].append(f"Bot: {reply}")
@@ -175,11 +210,11 @@ async def handle_group_message(message: types.Message):
     if message.text:
         chat_histories[chat_id].append(f"{user_name}: {message.text}")
         if direct_call:
-            reply = generate_ai_reply(chat_id, f"{user_name} senga murojaat qildi, tabiiy va qisqa javob ber.")
+            reply = generate_ai_reply(chat_id, f"{user_name} senga murojaat qildi, kulgili va achchiqroq hazil bilan javob ber.")
             await message.reply(reply)
             chat_histories[chat_id].append(f"Bot: {reply}")
-        elif len(chat_histories[chat_id]) >= 5 and random.random() < 0.20:
-            reply = generate_ai_reply(chat_id, "Suhbatga qo'shilib, mavzuga mos bitta qisqa va tabiiy hazil qil.")
+        elif len(chat_histories[chat_id]) >= 5 and random.random() < 0.25:
+            reply = generate_ai_reply(chat_id, "Suhbatga qo'shilib, mavzuga mos bitta o'tkir va kulgili hazil tashla.")
             await message.answer(reply)
             chat_histories[chat_id].append(f"Bot: {reply}")
 
