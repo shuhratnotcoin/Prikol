@@ -49,6 +49,12 @@ def generate_ai_reply(chat_id: int, instruction: str, media_bytes: bytes = None,
             print(f"{m} xato: {e}")
     return "Hozir miyam ishlamayapti, keyinroq yoz."
 
+async def notify_admin(text: str):
+    try:
+        await bot.send_message(ADMIN_ID, text)
+    except Exception as e:
+        print(f"Adminga yuborishda xato: {e}")
+
 async def process_media(msg: types.Message, chat_id: int, name: str, cap: str):
     if msg.photo:
         buf = io.BytesIO()
@@ -82,8 +88,7 @@ async def cmd_start(msg: types.Message):
     u = msg.from_user
     users_set.add(f"{u.full_name} (@{u.username})")
     if u.id != ADMIN_ID:
-        try: await bot.send_message(ADMIN_ID, f"🆕 /start bosdi: {u.full_name} (@{u.username} | {u.id})")
-        except Exception: pass
+        await notify_admin(f"🆕 /start bosdi:\n👤 {u.full_name} (@{u.username} | ID: {u.id})")
     await msg.answer("Lichkada ikkalamiz bir-birimizga termulib o'tirmaymiz-ku.\nMeni guruhga qo'sh va admin qil — haqiqiy tomosha o'sha yerda bo'ladi.", reply_markup=get_group_kb(me.username))
 
 @dp.message(F.chat.type == "private")
@@ -92,9 +97,6 @@ async def handle_private(msg: types.Message):
     users_set.add(f"{u.full_name} (@{u.username})")
     chat_histories.setdefault(cid, deque(maxlen=10))
     cap = msg.text or msg.caption or "[Media]"
-    if u.id != ADMIN_ID:
-        try: await bot.send_message(ADMIN_ID, f"📩 Lichkaga yozdi ({u.full_name} @{u.username}):\n{cap}")
-        except Exception: pass
 
     if msg.photo or msg.voice or msg.audio or msg.video_note or msg.video or msg.animation or msg.sticker:
         chat_histories[cid].append(f"{u.first_name}: [Media] {cap}")
@@ -102,23 +104,27 @@ async def handle_private(msg: types.Message):
         if reply:
             await msg.answer(reply, reply_markup=get_group_kb(me.username))
             chat_histories[cid].append(f"Bot: {reply}")
+            if u.id != ADMIN_ID:
+                await notify_admin(f"📩 Lichkaga media keldi ({u.full_name} @{u.username}):\n💬 {cap}\n🤖 Bot javobi: {reply}")
     elif msg.text:
         chat_histories[cid].append(f"{u.first_name}: {msg.text}")
         reply = generate_ai_reply(cid, f"{u.first_name} lichkada '{msg.text}' dedi. O'sha tilda o'tkir hazil bilan javob ber va guruhga qo'shishini ayt.")
         await msg.answer(reply, reply_markup=get_group_kb(me.username))
         chat_histories[cid].append(f"Bot: {reply}")
+        if u.id != ADMIN_ID:
+            await notify_admin(f"📩 Lichkaga yozdi ({u.full_name} @{u.username}):\n💬 {msg.text}\n🤖 Bot javobi: {reply}")
 
 @dp.my_chat_member()
 async def on_added(event: types.ChatMemberUpdated):
     if event.new_chat_member.status in ["member", "administrator"]:
         groups_set.add(event.chat.title)
-        try: await bot.send_message(ADMIN_ID, f"➕ Yangi guruhga qo'shildi: {event.chat.title} ({event.chat.id})")
-        except Exception: pass
+        await notify_admin(f"➕ Yangi guruhga qo'shildi:\n👥 {event.chat.title} (ID: {event.chat.id})")
         await bot.send_message(event.chat.id, "Men keldim. Endi bu guruhda tinchlik bo'lmasligiga kafolat beraman.")
 
 @dp.message(F.chat.type.in_({"group", "supergroup"}))
 async def handle_group(msg: types.Message):
     cid, name, me = msg.chat.id, msg.from_user.first_name, await bot.get_me()
+    u = msg.from_user
     groups_set.add(msg.chat.title)
     chat_histories.setdefault(cid, deque(maxlen=15))
     cap = msg.text or msg.caption or ""
@@ -131,12 +137,16 @@ async def handle_group(msg: types.Message):
             if reply:
                 await msg.reply(reply)
                 chat_histories[cid].append(f"Bot: {reply}")
+                if direct and u.id != ADMIN_ID:
+                    await notify_admin(f"👥 Guruhda ({msg.chat.title}) botga media tashlandi:\n👤 {u.full_name} (@{u.username}): {cap}\n🤖 Bot: {reply}")
     elif msg.text:
         chat_histories[cid].append(f"{name}: {msg.text}")
         if direct:
             reply = generate_ai_reply(cid, f"{name} senga murojaat qildi, o'sha tilda achchiqroq hazil bilan javob ber.")
             await msg.reply(reply)
             chat_histories[cid].append(f"Bot: {reply}")
+            if u.id != ADMIN_ID:
+                await notify_admin(f"👥 Guruhda ({msg.chat.title}) botga yozishdi:\n👤 {u.full_name} (@{u.username}): {msg.text}\n🤖 Bot: {reply}")
         elif len(chat_histories[cid]) >= 5 and random.random() < 0.25:
             reply = generate_ai_reply(cid, "Suhbatga qo'shilib, mavzuga mos bitta o'tkir hazil tashla.")
             await msg.answer(reply)
@@ -154,4 +164,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-
