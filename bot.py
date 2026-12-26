@@ -69,7 +69,8 @@ async def process_media(msg: types.Message, chat_id: int, name: str, cap: str):
     return None
 
 def get_group_kb(username: str):
-    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ Guruhga qo'shish", url=f"https://t.me{username}?startgroup=true")]])
+    link = "https://" + f"t.me/{username}?startgroup=true"
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ Guruhga qo'shish", url=link)]])
 
 @dp.message(Command("stat"), F.from_user.id == ADMIN_ID)
 async def cmd_stat(msg: types.Message):
