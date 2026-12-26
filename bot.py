@@ -1,242 +1,155 @@
-import asyncio
-import io
-import os
-import random
+import asyncio, io, os, random
 from collections import deque
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart
+from aiogram.filters import CommandStart, Command
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from google import genai
-from google.genai import types as genai_types
+from google.genai import types as gtypes
 from google.genai.types import HarmCategory, HarmBlockThreshold, SafetySetting
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+ADMIN_ID = 7657445411
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 client = genai.Client(api_key=GEMINI_API_KEY)
 
 chat_histories = {}
+users_set, groups_set = set(), set()
 
 SYSTEM_PROMPT = """
 Sen Telegram guruhidagi tili o'tkir, hazilkash, kinoyasi kuchli va gapga usta ishtirokchisan.
-O'zbek tilida xuddi haqiqiy odamdek, qisqa va tabiiy yozasan.
-
-Qat'iy taqiqlar:
-- "brat", "og'ayni", "karoche", "vooy", "oho", "qani, yana..." kabi yasama va shablon so'zlarni UMUMAN ishlatma.
-- Birovning gapini qo'shtirnoq ichiga olib ("bezota qildim" emish) masxara qilma — bu sun'iy chiqadi.
-- Uzun gap tuzma. Javoblaring 1 ta qisqa gapdan (4-12 so'z) iborat bo'lsin.
-- Emoji juda kam ishlat.
-
-Uslubing va hazil darajang:
-- Yumshoq va muloyim bo'lma! Har bir gap, rasm, ovoz yoki videodan hazil yoki achchiqroq kinoya ("podkol") chiqar.
-- Odamlarning maqtanishini, bahonasini yoki g'alati harakatini darrov ilib olib, ustidan kuldiradigan qilib javob ber.
-- Lekin og'ir so'kinish va haqoratga o'tma — aqlli, o'tkir va kutilmagan hazillar bilan javob ber.
+Senga qaysi tilda (o'zbek, rus yoki ingliz) murojaat qilishsa yoki yozishsa, o'sha tilda xuddi haqiqiy odamdek, qisqa va tabiiy javob ber (umumiy suhbatda guruhdagi asosiy tilda yoz).
+Taqiqlar: "brat", "og'ayni", "karoche", "vooy", "oho", "qani, yana...", "братан", "короче", "bro" kabi shablon so'zlarni UMUMAN ishlatma. Birovning gapini qo'shtirnoq ichiga olib masxara qilma. Javoblar 1 ta qisqa gap (4-12 so'z) bo'lsin, emoji juda kam ishlat.
+Uslub: Yumshoq bo'lma! Har bir gap, rasm, ovoz yoki videodan hazil yoki achchiqroq kinoya ("podkol") chiqar. Odamlarning maqtanishini yoki bahonasini darrov ilib olib ustidan kuldir, lekin og'ir so'kinish va haqoratga o'tma.
 """
 
 MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
 
-def generate_ai_reply(chat_id: int, prompt_instruction: str, media_bytes: bytes = None, mime_type: str = None) -> str:
-    history_text = "\n".join(chat_histories.get(chat_id, []))
-    full_prompt = f"Oxirgi yozishmalar:\n{history_text}\n\nKo'rsatma: {prompt_instruction}"
+def generate_ai_reply(chat_id: int, instruction: str, media_bytes: bytes = None, mime: str = None) -> str:
+    history = "\n".join(chat_histories.get(chat_id, []))
+    contents = [f"Oxirgi yozishmalar:\n{history}\n\nKo'rsatma: {instruction}"]
+    if media_bytes and mime:
+        contents.append(gtypes.Part.from_bytes(data=media_bytes, mime_type=mime))
     
-    contents = [full_prompt]
-    if media_bytes and mime_type:
-        contents.append(
-            genai_types.Part.from_bytes(data=media_bytes, mime_type=mime_type)
-        )
-    
-    for model_name in MODELS:
+    for m in MODELS:
         try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=genai_types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    temperature=0.95,
-                    safety_settings=[
-                        SafetySetting(
-                            category=HarmCategory.HARM_CATEGORY_HARASSMENT,
-                            threshold=HarmBlockThreshold.BLOCK_NONE,
-                        ),
-                    ]
+            res = client.models.generate_content(
+                model=m, contents=contents,
+                config=gtypes.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT, temperature=0.95,
+                    safety_settings=[SafetySetting(category=HarmCategory.HARM_CATEGORY_HARASSMENT, threshold=HarmBlockThreshold.BLOCK_NONE)]
                 )
             )
-            if response.text:
-                return response.text.strip()
+            if res.text:
+                return res.text.strip()
         except Exception as e:
-            print(f"{model_name} xatolik berdi: {e}")
-            continue
-            
+            print(f"{m} xato: {e}")
     return "Hozir miyam ishlamayapti, keyinroq yoz."
 
-# Har qanday media (rasm, ovoz, video, dumaloq video, GIF, stiker) ni tahlil qilish yordamchisi
-async def process_media_message(message: types.Message, chat_id: int, user_name: str, caption_or_text: str):
-    # 1. RASM
-    if message.photo:
-        photo = message.photo[-1]
+async def process_media(msg: types.Message, chat_id: int, name: str, cap: str):
+    if msg.photo:
         buf = io.BytesIO()
-        await bot.download(photo, destination=buf)
-        return generate_ai_reply(
-            chat_id,
-            f"{user_name} rasm tashladi (izohi: '{caption_or_text}'). Rasm ichini ko'rib, o'tkir va kulgili kinoya qil.",
-            media_bytes=buf.getvalue(),
-            mime_type="image/jpeg"
-        )
+        await bot.download(msg.photo[-1], destination=buf)
+        return generate_ai_reply(chat_id, f"{name} rasm tashladi (izoh: '{cap}'). Rasmni ko'rib o'tkir kinoya qil.", buf.getvalue(), "image/jpeg")
 
-    # 2. OVOZLI XABAR (VOICE) YOKI AUDIO
-    if message.voice or message.audio:
-        media_obj = message.voice or message.audio
-        if media_obj.file_size and media_obj.file_size < 15 * 1024 * 1024:
+    media = msg.voice or msg.audio or msg.video_note or msg.video or msg.animation
+    if media:
+        if media.file_size and media.file_size < 15 * 1024 * 1024:
             buf = io.BytesIO()
-            await bot.download(media_obj, destination=buf)
-            mime = media_obj.mime_type or "audio/ogg"
-            return generate_ai_reply(
-                chat_id,
-                f"{user_name} ovozli xabar yubordi. Ovozni eshitib, gapiga mos achchiqroq hazil bilan javob ber.",
-                media_bytes=buf.getvalue(),
-                mime_type=mime
-            )
+            await bot.download(media, destination=buf)
+            mime = getattr(media, "mime_type", None) or ("audio/ogg" if (msg.voice or msg.audio) else "video/mp4")
+            return generate_ai_reply(chat_id, f"{name} ovoz/video/GIF yubordi (izoh: '{cap}'). Ko'rib-eshitib, qaysi tilda bo'lsa o'sha tilda achchiq hazil qil.", buf.getvalue(), mime)
+        return generate_ai_reply(chat_id, f"{name} juda katta fayl tashladi, hajmiga kinoya qil.")
 
-    # 3. DUMALOQ VIDEO XABAR (VIDEO_NOTE), ODDIY VIDEO YOKI GIF (ANIMATION)
-    if message.video_note or message.video or message.animation:
-        media_obj = message.video_note or message.video or message.animation
-        label = "dumaloq video xabar" if message.video_note else ("GIF" if message.animation else "video")
-        if media_obj.file_size and media_obj.file_size < 15 * 1024 * 1024:
-            buf = io.BytesIO()
-            await bot.download(media_obj, destination=buf)
-            mime = getattr(media_obj, "mime_type", None) or "video/mp4"
-            return generate_ai_reply(
-                chat_id,
-                f"{user_name} {label} yubordi (izohi: '{caption_or_text}'). Videoni ko'rib va eshitib, ichidagiga qarab o'tkir hazil qil.",
-                media_bytes=buf.getvalue(),
-                mime_type=mime
-            )
-        else:
-            return generate_ai_reply(
-                chat_id,
-                f"{user_name} juda katta hajmli {label} tashladi. Hajmi kattaligiga kinoya qil."
-            )
-
-    # 4. STIKER
-    if message.sticker:
-        emoji = message.sticker.emoji or "🤔"
-        return generate_ai_reply(
-            chat_id,
-            f"{user_name} '{emoji}' ma'nosidagi stiker tashladi. Suhbatga moslab o'tkir hazil tashla."
-        )
-
+    if msg.sticker:
+        return generate_ai_reply(chat_id, f"{name} '{msg.sticker.emoji or '🤔'}' stiker tashladi. Suhbatga mos o'tkir hazil tashla.")
     return None
 
-# 1. Shaxsiy chatda /start bosilganda
+def get_group_kb(username: str):
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ Guruhga qo'shish", url=f"https://t.me{username}?startgroup=true")]])
+
+@dp.message(Command("stat"), F.from_user.id == ADMIN_ID)
+async def cmd_stat(msg: types.Message):
+    await msg.answer(f"📊 Statistika:\n👤 Lichkada: {len(users_set)} ta\n👥 Guruhlar: {len(groups_set)} ta")
+
 @dp.message(CommandStart(), F.chat.type == "private")
-async def cmd_start_private(message: types.Message):
-    bot_info = await bot.get_me()
-    
-    add_group_kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="➕ Guruhga qo'shish",
-                    url=f"https://t.me{bot_info.username}?startgroup=true"
-                )
-            ]
-        ]
-    )
-    
-    welcome_text = (
-        "Lichkada ikkalamiz bir-birimizga termulib o'tirmaymiz-ku.\n"
-        "Meni guruhga qo'sh va admin qil — haqiqiy tomosha o'sha yerda bo'ladi."
-    )
-    await message.answer(welcome_text, reply_markup=add_group_kb)
+async def cmd_start(msg: types.Message):
+    me = await bot.get_me()
+    u = msg.from_user
+    users_set.add(f"{u.full_name} (@{u.username})")
+    if u.id != ADMIN_ID:
+        try: await bot.send_message(ADMIN_ID, f"🆕 /start bosdi: {u.full_name} (@{u.username} | {u.id})")
+        except Exception: pass
+    await msg.answer("Lichkada ikkalamiz bir-birimizga termulib o'tirmaymiz-ku.\nMeni guruhga qo'sh va admin qil — haqiqiy tomosha o'sha yerda bo'ladi.", reply_markup=get_group_kb(me.username))
 
-# 2. Shaxsiy chatda har qanday xabar (matn, rasm, ovoz, video) kelganda
 @dp.message(F.chat.type == "private")
-async def handle_private_message(message: types.Message):
-    chat_id = message.chat.id
-    user_name = message.from_user.first_name
-    bot_info = await bot.get_me()
+async def handle_private(msg: types.Message):
+    cid, u, me = msg.chat.id, msg.from_user, await bot.get_me()
+    users_set.add(f"{u.full_name} (@{u.username})")
+    chat_histories.setdefault(cid, deque(maxlen=10))
+    cap = msg.text or msg.caption or "[Media]"
+    if u.id != ADMIN_ID:
+        try: await bot.send_message(ADMIN_ID, f"📩 Lichkaga yozdi ({u.full_name} @{u.username}):\n{cap}")
+        except Exception: pass
 
-    if chat_id not in chat_histories:
-        chat_histories[chat_id] = deque(maxlen=10)
-
-    add_group_kb = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="➕ Guruhga qo'shish",
-                    url=f"https://t.me{bot_info.username}?startgroup=true"
-                )
-            ]
-        ]
-    )
-
-    caption_or_text = message.text or message.caption or ""
-    
-    # Agar media bo'lsa, ko'rib/eshitib javob beradi
-    if message.photo or message.voice or message.audio or message.video_note or message.video or message.animation or message.sticker:
-        chat_histories[chat_id].append(f"{user_name}: [Media yubordi] {caption_or_text}")
-        reply = await process_media_message(message, chat_id, user_name, caption_or_text)
+    if msg.photo or msg.voice or msg.audio or msg.video_note or msg.video or msg.animation or msg.sticker:
+        chat_histories[cid].append(f"{u.first_name}: [Media] {cap}")
+        reply = await process_media(msg, cid, u.first_name, cap)
         if reply:
-            await message.answer(reply, reply_markup=add_group_kb)
-            chat_histories[chat_id].append(f"Bot: {reply}")
-        return
+            await msg.answer(reply, reply_markup=get_group_kb(me.username))
+            chat_histories[cid].append(f"Bot: {reply}")
+    elif msg.text:
+        chat_histories[cid].append(f"{u.first_name}: {msg.text}")
+        reply = generate_ai_reply(cid, f"{u.first_name} lichkada '{msg.text}' dedi. O'sha tilda o'tkir hazil bilan javob ber va guruhga qo'shishini ayt.")
+        await msg.answer(reply, reply_markup=get_group_kb(me.username))
+        chat_histories[cid].append(f"Bot: {reply}")
 
-    if message.text:
-        chat_histories[chat_id].append(f"{user_name}: {message.text}")
-        reply = generate_ai_reply(
-            chat_id,
-            f"{user_name} senga shaxsiy chatda '{message.text}' deb yozdi. O'tkirroq hazil bilan javob ber va guruhga qo'shishini ayt."
-        )
-        await message.answer(reply, reply_markup=add_group_kb)
-        chat_histories[chat_id].append(f"Bot: {reply}")
-
-# 3. Guruhga qo'shilganda kirish
 @dp.my_chat_member()
-async def on_added_to_group(event: types.ChatMemberUpdated):
+async def on_added(event: types.ChatMemberUpdated):
     if event.new_chat_member.status in ["member", "administrator"]:
-        await bot.send_message(
-            event.chat.id,
-            "Men keldim. Endi bu guruhda tinchlik bo'lmasligiga kafolat beraman."
-        )
+        groups_set.add(event.chat.title)
+        try: await bot.send_message(ADMIN_ID, f"➕ Yangi guruhga qo'shildi: {event.chat.title} ({event.chat.id})")
+        except Exception: pass
+        await bot.send_message(event.chat.id, "Men keldim. Endi bu guruhda tinchlik bo'lmasligiga kafolat beraman.")
 
-# 4. Guruhdagi barcha turdagi xabarlarni qabul qilish
 @dp.message(F.chat.type.in_({"group", "supergroup"}))
-async def handle_group_message(message: types.Message):
-    chat_id = message.chat.id
-    user_name = message.from_user.first_name
-    bot_info = await bot.get_me()
+async def handle_group(msg: types.Message):
+    cid, name, me = msg.chat.id, msg.from_user.first_name, await bot.get_me()
+    groups_set.add(msg.chat.title)
+    chat_histories.setdefault(cid, deque(maxlen=15))
+    cap = msg.text or msg.caption or ""
+    direct = (msg.reply_to_message and msg.reply_to_message.from_user.id == me.id) or (f"@{me.username}" in cap)
 
-    if chat_id not in chat_histories:
-        chat_histories[chat_id] = deque(maxlen=15)
-
-    caption_or_text = message.text or message.caption or ""
-    is_replied = (
-        message.reply_to_message 
-        and message.reply_to_message.from_user.id == bot_info.id
-    )
-    is_mentioned = f"@{bot_info.username}" in caption_or_text
-    direct_call = is_replied or is_mentioned
-
-    # Media xabarlar (rasm, ovoz, dumaloq video, video, GIF, stiker)
-    if message.photo or message.voice or message.audio or message.video_note or message.video or message.animation or message.sticker:
-        chat_histories[chat_id].append(f"{user_name}: [Media yubordi] {caption_or_text}")
-        # Murojaat qilinsa 100%, bo'lmasa 35% ehtimollik bilan ko'rib/eshitib javob beradi
-        if direct_call or random.random() < 0.35:
-            reply = await process_media_message(message, chat_id, user_name, caption_or_text)
+    if msg.photo or msg.voice or msg.audio or msg.video_note or msg.video or msg.animation or msg.sticker:
+        chat_histories[cid].append(f"{name}: [Media] {cap}")
+        if direct or random.random() < 0.35:
+            reply = await process_media(msg, cid, name, cap)
             if reply:
-                await message.reply(reply)
-                chat_histories[chat_id].append(f"Bot: {reply}")
-        return
+                await msg.reply(reply)
+                chat_histories[cid].append(f"Bot: {reply}")
+    elif msg.text:
+        chat_histories[cid].append(f"{name}: {msg.text}")
+        if direct:
+            reply = generate_ai_reply(cid, f"{name} senga murojaat qildi, o'sha tilda achchiqroq hazil bilan javob ber.")
+            await msg.reply(reply)
+            chat_histories[cid].append(f"Bot: {reply}")
+        elif len(chat_histories[cid]) >= 5 and random.random() < 0.25:
+            reply = generate_ai_reply(cid, "Suhbatga qo'shilib, mavzuga mos bitta o'tkir hazil tashla.")
+            await msg.answer(reply)
+            chat_histories[cid].append(f"Bot: {reply}")
 
-    # Oddiy matnli xabarlar
-    if message.text:
-        chat_histories[chat_id].append(f"{user_name}: {message.text}")
-        if direct_call:
-            reply = generate_ai_reply(chat_id, f"{user_name} senga murojaat qildi, kulgili va achchiqroq hazil bilan javob ber.")
-            await message.reply(reply)
-            chat_histories[chat_id].append(f"Bot: {reply}")
-        elif len(chat_histories[chat_id]) >= 5 and random.random() < 0.25:
+async def health(req): return web.Response(text="Bot 24/7 ishlayapti!")
 
+async def main():
+    app = web.Application()
+    app.router.add_get("/", health)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", int(os.environ.get("PORT", 8080))).start()
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
