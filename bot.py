@@ -31,9 +31,9 @@ Qat'iy taqiqlar:
 - Emoji juda kam ishlat.
 
 Uslubing va hazil darajang:
-- Yumshoq va muloyim bo'lma! Har bir gapdan hazil yoki achchiqroq kinoya ("podkol") chiqar.
-- Odamlarning maqtanishini, bahonasini yoki g'alati gapini darrov ilib olib, ustidan kuldiradigan qilib javob ber.
-- Lekin og'ir so'kinish va haqoratga o'tma — aqlli, o'tkir va kutilmagan hazillar bilan "sindir".
+- Yumshoq va muloyim bo'lma! Har bir gap, rasm, ovoz yoki videodan hazil yoki achchiqroq kinoya ("podkol") chiqar.
+- Odamlarning maqtanishini, bahonasini yoki g'alati harakatini darrov ilib olib, ustidan kuldiradigan qilib javob ber.
+- Lekin og'ir so'kinish va haqoratga o'tma — aqlli, o'tkir va kutilmagan hazillar bilan javob ber.
 """
 
 MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
@@ -72,6 +72,64 @@ def generate_ai_reply(chat_id: int, prompt_instruction: str, media_bytes: bytes 
             
     return "Hozir miyam ishlamayapti, keyinroq yoz."
 
+# Har qanday media (rasm, ovoz, video, dumaloq video, GIF, stiker) ni tahlil qilish yordamchisi
+async def process_media_message(message: types.Message, chat_id: int, user_name: str, caption_or_text: str):
+    # 1. RASM
+    if message.photo:
+        photo = message.photo[-1]
+        buf = io.BytesIO()
+        await bot.download(photo, destination=buf)
+        return generate_ai_reply(
+            chat_id,
+            f"{user_name} rasm tashladi (izohi: '{caption_or_text}'). Rasm ichini ko'rib, o'tkir va kulgili kinoya qil.",
+            media_bytes=buf.getvalue(),
+            mime_type="image/jpeg"
+        )
+
+    # 2. OVOZLI XABAR (VOICE) YOKI AUDIO
+    if message.voice or message.audio:
+        media_obj = message.voice or message.audio
+        if media_obj.file_size and media_obj.file_size < 15 * 1024 * 1024:
+            buf = io.BytesIO()
+            await bot.download(media_obj, destination=buf)
+            mime = media_obj.mime_type or "audio/ogg"
+            return generate_ai_reply(
+                chat_id,
+                f"{user_name} ovozli xabar yubordi. Ovozni eshitib, gapiga mos achchiqroq hazil bilan javob ber.",
+                media_bytes=buf.getvalue(),
+                mime_type=mime
+            )
+
+    # 3. DUMALOQ VIDEO XABAR (VIDEO_NOTE), ODDIY VIDEO YOKI GIF (ANIMATION)
+    if message.video_note or message.video or message.animation:
+        media_obj = message.video_note or message.video or message.animation
+        label = "dumaloq video xabar" if message.video_note else ("GIF" if message.animation else "video")
+        if media_obj.file_size and media_obj.file_size < 15 * 1024 * 1024:
+            buf = io.BytesIO()
+            await bot.download(media_obj, destination=buf)
+            mime = getattr(media_obj, "mime_type", None) or "video/mp4"
+            return generate_ai_reply(
+                chat_id,
+                f"{user_name} {label} yubordi (izohi: '{caption_or_text}'). Videoni ko'rib va eshitib, ichidagiga qarab o'tkir hazil qil.",
+                media_bytes=buf.getvalue(),
+                mime_type=mime
+            )
+        else:
+            return generate_ai_reply(
+                chat_id,
+                f"{user_name} juda katta hajmli {label} tashladi. Hajmi kattaligiga kinoya qil."
+            )
+
+    # 4. STIKER
+    if message.sticker:
+        emoji = message.sticker.emoji or "🤔"
+        return generate_ai_reply(
+            chat_id,
+            f"{user_name} '{emoji}' ma'nosidagi stiker tashladi. Suhbatga moslab o'tkir hazil tashla."
+        )
+
+    return None
+
 # 1. Shaxsiy chatda /start bosilganda
 @dp.message(CommandStart(), F.chat.type == "private")
 async def cmd_start_private(message: types.Message):
@@ -94,7 +152,7 @@ async def cmd_start_private(message: types.Message):
     )
     await message.answer(welcome_text, reply_markup=add_group_kb)
 
-# 2. Shaxsiy chatda oddiy gap yozilganda (botning o'ziga yozsa)
+# 2. Shaxsiy chatda har qanday xabar (matn, rasm, ovoz, video) kelganda
 @dp.message(F.chat.type == "private")
 async def handle_private_message(message: types.Message):
     chat_id = message.chat.id
@@ -103,9 +161,6 @@ async def handle_private_message(message: types.Message):
 
     if chat_id not in chat_histories:
         chat_histories[chat_id] = deque(maxlen=10)
-
-    text = message.text or message.caption or "[Media yubordi]"
-    chat_histories[chat_id].append(f"{user_name}: {text}")
 
     add_group_kb = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -118,12 +173,25 @@ async def handle_private_message(message: types.Message):
         ]
     )
 
-    reply = generate_ai_reply(
-        chat_id,
-        f"{user_name} senga shaxsiy chatda '{text}' deb yozdi. Unga o'tkirroq hazil bilan javob ber va guruhga qo'shishini ayt."
-    )
-    await message.answer(reply, reply_markup=add_group_kb)
-    chat_histories[chat_id].append(f"Bot: {reply}")
+    caption_or_text = message.text or message.caption or ""
+    
+    # Agar media bo'lsa, ko'rib/eshitib javob beradi
+    if message.photo or message.voice or message.audio or message.video_note or message.video or message.animation or message.sticker:
+        chat_histories[chat_id].append(f"{user_name}: [Media yubordi] {caption_or_text}")
+        reply = await process_media_message(message, chat_id, user_name, caption_or_text)
+        if reply:
+            await message.answer(reply, reply_markup=add_group_kb)
+            chat_histories[chat_id].append(f"Bot: {reply}")
+        return
+
+    if message.text:
+        chat_histories[chat_id].append(f"{user_name}: {message.text}")
+        reply = generate_ai_reply(
+            chat_id,
+            f"{user_name} senga shaxsiy chatda '{message.text}' deb yozdi. O'tkirroq hazil bilan javob ber va guruhga qo'shishini ayt."
+        )
+        await message.answer(reply, reply_markup=add_group_kb)
+        chat_histories[chat_id].append(f"Bot: {reply}")
 
 # 3. Guruhga qo'shilganda kirish
 @dp.my_chat_member()
@@ -152,61 +220,18 @@ async def handle_group_message(message: types.Message):
     is_mentioned = f"@{bot_info.username}" in caption_or_text
     direct_call = is_replied or is_mentioned
 
-    if message.photo:
-        chat_histories[chat_id].append(f"{user_name}: [Rasm yubordi] {caption_or_text}")
-        if direct_call or random.random() < 0.30:
-            photo = message.photo[-1]
-            buf = io.BytesIO()
-            await bot.download(photo, destination=buf)
-            reply = generate_ai_reply(
-                chat_id,
-                f"{user_name} rasm tashladi (izohi: '{caption_or_text}'). Rasmga qarab o'tkir va kulgili kinoya qil.",
-                media_bytes=buf.getvalue(),
-                mime_type="image/jpeg"
-            )
-            await message.reply(reply)
-            chat_histories[chat_id].append(f"Bot: {reply}")
-        return
-
-    if message.voice:
-        chat_histories[chat_id].append(f"{user_name}: [Ovozli xabar yubordi]")
+    # Media xabarlar (rasm, ovoz, dumaloq video, video, GIF, stiker)
+    if message.photo or message.voice or message.audio or message.video_note or message.video or message.animation or message.sticker:
+        chat_histories[chat_id].append(f"{user_name}: [Media yubordi] {caption_or_text}")
+        # Murojaat qilinsa 100%, bo'lmasa 35% ehtimollik bilan ko'rib/eshitib javob beradi
         if direct_call or random.random() < 0.35:
-            buf = io.BytesIO()
-            await bot.download(message.voice, destination=buf)
-            reply = generate_ai_reply(
-                chat_id,
-                f"{user_name} ovozli xabar yubordi. Eshitib, gapiga mos achchiqroq hazil bilan javob ber.",
-                media_bytes=buf.getvalue(),
-                mime_type="audio/ogg"
-            )
-            await message.reply(reply)
-            chat_histories[chat_id].append(f"Bot: {reply}")
+            reply = await process_media_message(message, chat_id, user_name, caption_or_text)
+            if reply:
+                await message.reply(reply)
+                chat_histories[chat_id].append(f"Bot: {reply}")
         return
 
-    if message.sticker:
-        emoji = message.sticker.emoji or "🤔"
-        chat_histories[chat_id].append(f"{user_name}: [Stiker yubordi {emoji}]")
-        if direct_call or random.random() < 0.20:
-            reply = generate_ai_reply(
-                chat_id,
-                f"{user_name} '{emoji}' ma'nosidagi stiker tashladi. Suhbatga moslab o'tkir hazil tashla."
-            )
-            await message.reply(reply)
-            chat_histories[chat_id].append(f"Bot: {reply}")
-        return
-
-    if message.animation or message.video:
-        media_type = "GIF" if message.animation else "Video"
-        chat_histories[chat_id].append(f"{user_name}: [{media_type} yubordi] {caption_or_text}")
-        if direct_call or random.random() < 0.20:
-            reply = generate_ai_reply(
-                chat_id,
-                f"{user_name} {media_type} tashladi (izohi: '{caption_or_text}'). Shunga mos achchiq kinoya yoz."
-            )
-            await message.reply(reply)
-            chat_histories[chat_id].append(f"Bot: {reply}")
-        return
-
+    # Oddiy matnli xabarlar
     if message.text:
         chat_histories[chat_id].append(f"{user_name}: {message.text}")
         if direct_call:
@@ -214,26 +239,4 @@ async def handle_group_message(message: types.Message):
             await message.reply(reply)
             chat_histories[chat_id].append(f"Bot: {reply}")
         elif len(chat_histories[chat_id]) >= 5 and random.random() < 0.25:
-            reply = generate_ai_reply(chat_id, "Suhbatga qo'shilib, mavzuga mos bitta o'tkir va kulgili hazil tashla.")
-            await message.answer(reply)
-            chat_histories[chat_id].append(f"Bot: {reply}")
-
-async def health_check(request):
-    return web.Response(text="Bot 24/7 ishlayapti!")
-
-async def start_web_server():
-    app = web.Application()
-    app.router.add_get("/", health_check)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    port = int(os.environ.get("PORT", 8080))
-    site = web.TCPSite(runner, "0.0.0.0", port)
-    await site.start()
-
-async def main():
-    await start_web_server()
-    await dp.start_polling(bot)
-
-if __name__ == "__main__":
-    asyncio.run(main())
 
