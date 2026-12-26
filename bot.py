@@ -3,7 +3,9 @@ import os
 import random
 from collections import deque
 from aiohttp import web
-from aiogram import Bot, Dispatcher, types
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import CommandStart
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from google import genai
 from google.genai import types as genai_types
 from google.genai.types import HarmCategory, HarmBlockThreshold, SafetySetting
@@ -33,7 +35,7 @@ def generate_ai_reply(chat_id: int, prompt_instruction: str) -> str:
     full_prompt = f"Guruhdagi oxirgi yozishmalar:\n{history_text}\n\nKo'rsatma: {prompt_instruction}"
     
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=full_prompt,
         config=genai_types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
@@ -48,6 +50,42 @@ def generate_ai_reply(chat_id: int, prompt_instruction: str) -> str:
     )
     return response.text
 
+# 1. Shaxsiy chatda /start bosilganda o'zgacha kutib olish va guruhga qo'shishni talab qilish
+@dp.message(CommandStart(), F.chat.type == "private")
+async def cmd_start_private(message: types.Message):
+    bot_info = await bot.get_me()
+    user_name = message.from_user.first_name
+    
+    # Guruhga qo'shish tugmasi
+    add_group_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="➕ Guruhga qo'shish (va Admin qil)",
+                    url=f"https://t.me{bot_info.username}?startgroup=true"
+                )
+            ]
+        ]
+    )
+    
+    welcome_text = (
+        f"Oho, {user_name}, keldingmi? Nima, lichkada ikkalamiz bir-birimizga termulib o'tiramizmi? 🤨\n\n"
+        f"Man shaxsiy psixolog emasman, man guruhning 'tuziman'! "
+        f"Tez pastdagi tugmani bosib mani guruhingga qo'sh (admin qilish esingdan chiqmasin, bo'lmasa gaplarni eshitmayman). "
+        f"Qani, olg'a! 👇"
+    )
+    await message.answer(welcome_text, reply_markup=add_group_kb)
+
+# 2. Bot guruhga qo'shilgan zahoti salomlashishi
+@dp.my_chat_member()
+async def on_added_to_group(event: types.ChatMemberUpdated):
+    if event.new_chat_member.status in ["member", "administrator"]:
+        await bot.send_message(
+            event.chat.id,
+            "Assalomu alaykum, choyxona ahli! 😎 Man keldim, endi bu guruhda zerikish va jiddiylik tugadi. Qani, kim birinchi gap boshlaydi?"
+        )
+
+# 3. Guruhdagi xabarlarga javob berish va hazillashish
 @dp.message()
 async def handle_group_message(message: types.Message):
     if message.chat.type not in ["group", "supergroup"] or not message.text:
