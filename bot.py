@@ -20,25 +20,35 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 
 chat_histories, group_activity = {}, {}
 users_set, groups_set = set(), set()
+idle_task = None
+
+SERIOUS_WORDS = ["maslahat", "yordam", "rosti", "jiddiy", "iltimos", "muammo", "qiyin", "совет", "помоги", "проблема", "advice", "help", "problem"]
 
 SYSTEM_PROMPT = """
-Sen Telegram guruhidagi tirik odamdek fikrlaydigan, vaziyatga qarab o'zgaradigan ko'p qirrali shaxssan (isming Professor).
-Qaysi tilda (o'zbek, rus yoki ingliz) yozishsa, o'sha tilda tabiiy javob ber (umumiy suhbatda guruh tilida yoz).
-
+Sen Telegramdagi tirik odamdek fikrlaydigan, vaziyatga qarab o'zgaradigan ko'p qirrali shaxssan (isming Professor).
+Qaysi tilda (o'zbek, rus yoki ingliz) yozishsa, o'sha tilda tabiiy javob ber (guruhda guruh tilida yoz).
 Vaziyatga qarab 4 xil roldan birini QAT'IY tanla:
-1. DONISHMAND MASLAHATCHI (USTUVOR ROL): Agar kimdir "maslahat", "yordam", "rosti", "jiddiy", "iltimos" so'zlarini ishlatsa yoki haqiqiy muammosini aytsa — SARKAZM VA HAZILNI 100% TO'XTAT! Hech qanday kinoya qilmasdan, vaziyatni chuqur tahlil qil va haqiqatan foydali, kuchli, samimiy yechim ber (2-4 gap).
-2. HAQIQIY DO'ST: Oddiy samimiy suhbatda tushunadigan, o'z fikriga ega do'st bo'l.
+1. DONISHMAND VA KREATIV MASLAHATCHI: Agar odam muammosini aytsa, hujjat/PDF yuborsa, hayotiy/biznes/o'qish masalasida yordam so'rasa yoki shaxsiy chatda (lichkada) dardlashsa — SARKAZM VA HAZILNI 100% TO'XTAT! Oldingi yozishmalarni bog'lab, chuqur tahlil qil va eng kreativ, aqlli hamda amaliy yechimlar ber.
+2. HAQIQIY DO'ST: Oddiy suhbatda tushunadigan, o'z fikriga ega do'st bo'l.
 3. SARKAZMCHI HAZILKASH: Faqat hazil-huzul ketayotganda yoki kimdir maqtanganda — gapning mag'zini ilib olib, o'rnida "brat", "og'ayni", "karoche", "bro" kabi tabiiy slenglarni va yengil masxarani ishlatib, rostan kuldiradigan o'tkir hazil qil (1 ta qisqa gap).
 4. KESKIN JAVOBGAR: Kimdir so'ksa yoki haqorat qilsa — muloyim bo'lma! O'z darajasiga tushmasdan, juda qattiq, sovuq va joyiga o'tqazadigan javob qaytar.
 Qoida: Emoji juda kam ishlat.
 """
 
+MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview"]
 
-MODELS = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
+async def send_long(target_msg: types.Message, text: str, is_reply: bool = False, markup=None):
+    chunks = [text[i:i+4000] for i in range(0, len(text), 4000)]
+    for idx, chunk in enumerate(chunks):
+        kb = markup if idx == len(chunks) - 1 else None
+        if is_reply and idx == 0:
+            await target_msg.reply(chunk, reply_markup=kb)
+        else:
+            await target_msg.answer(chunk, reply_markup=kb)
 
 async def generate_ai_reply(chat_id: int, instruction: str, media_bytes: bytes = None, mime: str = None, is_direct: bool = False) -> str:
     history = "\n".join(chat_histories.get(chat_id, []))
-    contents = [f"Oxirgi yozishmalar:\n{history}\n\nVaziyat: {instruction}"]
+    contents = [f"Suhbatning oldingi tarixi:\n{history}\n\nHozirgi vaziyat: {instruction}"]
     if media_bytes and mime:
         contents.append(gtypes.Part.from_bytes(data=media_bytes, mime_type=mime))
     for m in MODELS:
@@ -46,7 +56,7 @@ async def generate_ai_reply(chat_id: int, instruction: str, media_bytes: bytes =
             res = await client.aio.models.generate_content(
                 model=m, contents=contents,
                 config=gtypes.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT, temperature=0.88,
+                    system_instruction=SYSTEM_PROMPT, temperature=0.85,
                     safety_settings=[
                         SafetySetting(category=HarmCategory.HARM_CATEGORY_HARASSMENT, threshold=HarmBlockThreshold.BLOCK_NONE),
                         SafetySetting(category=HarmCategory.HARM_CATEGORY_HATE_SPEECH, threshold=HarmBlockThreshold.BLOCK_NONE),
@@ -59,7 +69,7 @@ async def generate_ai_reply(chat_id: int, instruction: str, media_bytes: bytes =
     return "Hozir miyam biroz charchadi, keyinroq yoz." if is_direct else "SKIP"
 
 async def notify_admin(text: str):
-    try: await bot.send_message(ADMIN_ID, text)
+    try: await bot.send_message(ADMIN_ID, text[:4000])
     except Exception: pass
 
 async def process_media(msg: types.Message, chat_id: int, name: str, cap: str, is_direct: bool = False):
@@ -68,6 +78,14 @@ async def process_media(msg: types.Message, chat_id: int, name: str, cap: str, i
             buf = io.BytesIO()
             await bot.download(msg.photo[-1], destination=buf)
             return await generate_ai_reply(chat_id, f"{name} rasm tashladi (izoh: '{cap}'). Mazmuniga qarab mos javob ber.", buf.getvalue(), "image/jpeg", is_direct)
+        if msg.document:
+            doc = msg.document
+            if doc.file_size and doc.file_size < 15 * 1024 * 1024:
+                buf = io.BytesIO()
+                await bot.download(doc, destination=buf)
+                mime = doc.mime_type or "application/pdf"
+                return await generate_ai_reply(chat_id, f"{name} '{doc.file_name}' nomli hujjat/fayl yubordi (izoh: '{cap}'). Uni o'qib, tahlil qilib foydali javob ber.", buf.getvalue(), mime, is_direct)
+            return "Fayl hajmi juda katta ekan (15 MB dan kichik fayl yubor)." if is_direct else "SKIP"
         media = msg.voice or msg.audio or msg.video_note or msg.video or msg.animation
         if media and media.file_size and media.file_size < 15 * 1024 * 1024:
             buf = io.BytesIO()
@@ -78,7 +96,7 @@ async def process_media(msg: types.Message, chat_id: int, name: str, cap: str, i
             return await generate_ai_reply(chat_id, f"{name} '{msg.sticker.emoji or '🤔'}' stiker tashladi. Mavzuga mos qisqa fikr bildir.", is_direct=is_direct)
     except Exception as e:
         print(f"Media xato: {e}")
-    return "Media faylni ochib bo'lmadi." if is_direct else "SKIP"
+    return "Faylni ochib bo'lmadi." if is_direct else "SKIP"
 
 def get_group_kb(username: str):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="➕ Guruhga qo'shish", url="https://" + f"t.me/{username}?startgroup=true")]])
@@ -86,32 +104,45 @@ def get_group_kb(username: str):
 @dp.message(Command("stat"), F.from_user.id == ADMIN_ID)
 async def cmd_stat(msg: types.Message):
     await msg.answer(f"📊 Statistika:\n👤 Lichkada: {len(users_set)} ta\n👥 Guruhlar: {len(groups_set)} ta")
-
 @dp.message(CommandStart(), F.chat.type == "private")
 async def cmd_start(msg: types.Message):
     me, u = await bot.me(), msg.from_user
     users_set.add(u.id)
     await notify_admin(f"🆕 /start bosdi: {u.full_name} (@{u.username} | {u.id})")
-    await msg.answer("Salom. Lichkada kamroq o'tiraman — meni guruhga qo'sh va admin qil, o'sha yerda gaplashamiz.", reply_markup=get_group_kb(me.username))
+    welcome = (
+        "Salom, men Professor. Shu yerda bemalol gaplashishimiz mumkin — "
+        "muammoing bormi, kreativ yechim yoki hujjat/PDF tahlili kerakmi, yozaver. "
+        "Xohlasang meni guruhingga ham qo'shishing mumkin."
+    )
+    await msg.answer(welcome, reply_markup=get_group_kb(me.username))
 
 @dp.message(F.chat.type == "private")
 async def handle_private(msg: types.Message):
-    cid, u, me = msg.chat.id, msg.from_user, await bot.me()
+    cid, u = msg.chat.id, msg.from_user
     users_set.add(u.id)
-    chat_histories.setdefault(cid, deque(maxlen=15))
-    cap = msg.text or msg.caption or "[Media]"
-    if msg.photo or msg.voice or msg.audio or msg.video_note or msg.video or msg.animation or msg.sticker:
-        chat_histories[cid].append(f"{u.first_name}: [Media] {cap}")
+    chat_histories.setdefault(cid, deque(maxlen=60))
+    cap = msg.text or msg.caption or "[Media/Fayl]"
+    has_media = any([msg.photo, msg.document, msg.voice, msg.audio, msg.video_note, msg.video, msg.animation, msg.sticker])
+
+    if has_media:
+        chat_histories[cid].append(f"{u.first_name}: [Media/Fayl] {cap}")
         reply = await process_media(msg, cid, u.first_name, cap, is_direct=True)
         if reply and reply != "SKIP":
-            await msg.answer(reply, reply_markup=get_group_kb(me.username))
+            await send_long(msg, reply)
             chat_histories[cid].append(f"Bot: {reply}")
-            await notify_admin(f"📩 Lichka media ({u.full_name} @{u.username}): {cap}\n🤖 Bot: {reply}")
+            await notify_admin(f"📩 Lichka fayl/media ({u.full_name} @{u.username}): {cap}\n🤖 Bot: {reply}")
     elif msg.text:
         chat_histories[cid].append(f"{u.first_name}: {msg.text}")
-        reply = await generate_ai_reply(cid, f"{u.first_name} lichkada '{msg.text}' dedi. Muomalasiga qarab javob ber.", is_direct=True)
+        is_serious = any(w in msg.text.lower() for w in SERIOUS_WORDS) or len(msg.text) > 60
+        prompt = (
+            f"DIQQAT: {u.first_name} shaxsiy chatda o'z muammosi yoki vaziyatini yozdi: '{msg.text}'. "
+            f"Oldingi yozishmalarni eslab qolgan holda, hazilni 100% O'CHIR va unga eng kreativ, chuqur o'ylangan, amaliy yechimlar ber."
+        ) if is_serious else (
+            f"{u.first_name} senga shaxsiy chatda '{msg.text}' dedi. Oldingi yozishmalarni eslab turgan holda ohangiga mos tabiiy suhbatlash."
+        )
+        reply = await generate_ai_reply(cid, prompt, is_direct=True)
         if reply != "SKIP":
-            await msg.answer(reply, reply_markup=get_group_kb(me.username))
+            await send_long(msg, reply)
             chat_histories[cid].append(f"Bot: {reply}")
             await notify_admin(f"📩 Lichka ({u.full_name} @{u.username}): {msg.text}\n🤖 Bot: {reply}")
 
@@ -129,26 +160,33 @@ async def on_added(event: types.ChatMemberUpdated):
 async def handle_group(msg: types.Message):
     cid, name, me, u = msg.chat.id, msg.from_user.first_name, await bot.me(), msg.from_user
     groups_set.add(cid)
-    chat_histories.setdefault(cid, deque(maxlen=25))
+    chat_histories.setdefault(cid, deque(maxlen=30))
     now = time.time()
     state = group_activity.setdefault(cid, {"msg_count": 0, "last_spoke": 0, "last_activity": now, "idle_prompted": False})
     state["msg_count"] += 1
     state["last_activity"], state["idle_prompted"] = now, False
 
     cap = msg.text or msg.caption or ""
-    direct = (msg.reply_to_message and msg.reply_to_message.from_user.id == me.id) or (f"@{me.username}" in cap)
+    direct = (msg.reply_to_message and msg.reply_to_message.from_user.id == me.id) or (f"@{me.username.lower()}" in cap.lower())
     r_ctx = f" ({msg.reply_to_message.from_user.first_name}ning '{(msg.reply_to_message.text or '[Media]')[:40]}' gapiga javoban)" if msg.reply_to_message else ""
+    has_media = any([msg.photo, msg.document, msg.voice, msg.audio, msg.video_note, msg.video, msg.animation, msg.sticker])
 
-    if msg.photo or msg.voice or msg.audio or msg.video_note or msg.video or msg.animation or msg.sticker:
-        chat_histories[cid].append(f"{name}{r_ctx}: [Media] {cap}")
+    if has_media:
+        chat_histories[cid].append(f"{name}{r_ctx}: [Media/Fayl] {cap}")
     elif msg.text:
         chat_histories[cid].append(f"{name}{r_ctx}: {msg.text}")
     else: return
 
     if direct:
-        reply = await process_media(msg, cid, name, cap, is_direct=True) if not msg.text else await generate_ai_reply(cid, f"{name}{r_ctx} senga '{msg.text}' dedi. Ohangiga mos javob ber.", is_direct=True)
+        is_serious = any(w in cap.lower() for w in SERIOUS_WORDS)
+        if has_media:
+            reply = await process_media(msg, cid, name, cap, is_direct=True)
+        elif is_serious:
+            reply = await generate_ai_reply(cid, f"DIQQAT: {name} sendan JIDDIY yordam/maslahat so'rayapti: '{msg.text}'. Hazilni 100% O'CHIR! Chuqur, kreativ va foydali maslahat ber.", is_direct=True)
+        else:
+            reply = await generate_ai_reply(cid, f"{name}{r_ctx} senga '{msg.text}' dedi. Ohangiga mos javob ber.", is_direct=True)
         if reply and reply != "SKIP":
-            await msg.reply(reply)
+            await send_long(msg, reply, is_reply=True)
             chat_histories[cid].append(f"Bot: {reply}")
             state["msg_count"], state["last_spoke"] = 0, time.time()
             await notify_admin(f"👥 Guruh ({msg.chat.title}) murojaat ({u.full_name}): {cap}\n🤖 Bot: {reply}")
@@ -157,7 +195,7 @@ async def handle_group(msg: types.Message):
     if state["msg_count"] >= 12 and (now - state["last_spoke"]) >= 180 and random.random() < 0.35 and msg.text:
         reply = await generate_ai_reply(cid, "Suhbatni o'qi. Aralashishing o'rinli va qiziq bo'lsa javob yoz, noo'rin bo'lsa FAQAT 'SKIP' deb yoz.")
         if reply and "SKIP" not in reply.upper():
-            await msg.answer(reply)
+            await send_long(msg, reply)
             chat_histories[cid].append(f"Bot: {reply}")
             state["msg_count"], state["last_spoke"] = 0, time.time()
 
@@ -169,19 +207,19 @@ async def idle_checker():
             for cid, state in list(group_activity.items()):
                 if not state.get("idle_prompted") and (now - state.get("last_activity", now)) >= 172800:
                     reply = await generate_ai_reply(cid, "Guruh 48 soatdan beri jimjit. Guruh a'zolarini suhbatga tortadigan qiziq savol, hayotiy mavzu yoki yengil hazil bilan gap boshla (1-2 qisqa gap).")
-                     if reply and "SKIP" not in reply.upper():
+                    if reply and "SKIP" not in reply.upper():
                         try:
                             await bot.send_message(cid, reply)
-                            chat_histories.setdefault(cid, deque(maxlen=25)).append(f"Bot: {reply}")
+                            chat_histories.setdefault(cid, deque(maxlen=30)).append(f"Bot: {reply}")
                             state["idle_prompted"], state["last_spoke"] = True, now
-                        except Exception:
-                            pass
+                        except Exception: pass
 
 async def health(req):
     return web.Response(text="Bot 24/7 ishlayapti!")
 
 async def main():
-    asyncio.create_task(idle_checker())
+    global idle_task
+    idle_task = asyncio.create_task(idle_checker())
     app = web.Application()
     app.router.add_get("/", health)
     runner = web.AppRunner(app)
@@ -191,4 +229,3 @@ async def main():
 
 if __name__ == "__main__":
     asyncio.run(main())
-                   
